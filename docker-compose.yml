@@ -1,0 +1,154 @@
+services:
+  # ----------------------------------------------------------------------------
+  # 1. Base de Datos Relacional y Vectorial: PostgreSQL 17 + pgvector
+  # ----------------------------------------------------------------------------
+  postgres-db:
+    image: pgvector/pgvector:pg17
+    container_name: appfasia-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-appfasia_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-appfasia_password}
+      POSTGRES_DB: ${POSTGRES_DB:-appfasia_cre}
+    ports:
+      - "${POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./CRE/scripts/seed_data.sql:/docker-entrypoint-initdb.d/01_seed_data.sql:ro,z
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appfasia_user} -d ${POSTGRES_DB:-appfasia_cre}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - appfasia-network
+
+  # ----------------------------------------------------------------------------
+  # 2. Broker de Mensajeria Asincrona: Redis 7
+  # ----------------------------------------------------------------------------
+  redis-broker:
+    image: redis:7-alpine
+    container_name: appfasia-redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - appfasia-network
+
+  # ----------------------------------------------------------------------------
+  # 3. Backend Inteligente y Tonto (CRE): cortex-service (FastAPI)
+  # ----------------------------------------------------------------------------
+  cortex-service:
+    build:
+      context: ./CRE
+      dockerfile: Dockerfile
+    container_name: appfasia-cortex-service
+    restart: unless-stopped
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    environment:
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - DEBUG=${DEBUG:-true}
+      - API_V1_STR=/api/v1
+      - POSTGRES_SERVER=postgres-db
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=${POSTGRES_USER:-appfasia_user}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-appfasia_password}
+      - POSTGRES_DB=${POSTGRES_DB:-appfasia_cre}
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-appfasia_user}:${POSTGRES_PASSWORD:-appfasia_password}@postgres-db:5432/${POSTGRES_DB:-appfasia_cre}
+      - REDIS_HOST=redis-broker
+      - REDIS_PORT=6379
+      - REDIS_URL=redis://redis-broker:6379/0
+      - SECRET_KEY=${SECRET_KEY:-dev-secret-key-change-in-production-appfasia-cre}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_FLASH_LITE_MODEL=${GEMINI_FLASH_LITE_MODEL:-gemini-3.5-flash-lite}
+      - GEMINI_FLASH_MODEL=${GEMINI_FLASH_MODEL:-gemini-3.8-flash}
+      - GEMINI_EMBEDDING_MODEL=${GEMINI_EMBEDDING_MODEL:-gemini-embedding-001}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:8081,http://localhost:19006,http://127.0.0.1:8081}
+      - STATIC_ASSETS_DIR=/app/assets
+    volumes:
+      - ./CRE/src:/app/src:z
+      - ./CRE/assets:/app/assets:z
+      - ./CRE/uploads:/app/uploads:z
+      - ./CRE/scripts:/app/scripts:z
+    depends_on:
+      postgres-db:
+        condition: service_healthy
+      redis-broker:
+        condition: service_healthy
+    networks:
+      - appfasia-network
+
+  # ----------------------------------------------------------------------------
+  # 4. Worker de Procesamiento Fonoaudiologico Asincrono: Celery + spaCy + Gemini
+  # ----------------------------------------------------------------------------
+  celery-worker:
+    build:
+      context: ./CRE
+      dockerfile: Dockerfile
+    container_name: appfasia-celery-worker
+    restart: unless-stopped
+    command: celery -A src.workers.celery_app.celery_app worker --loglevel=info -Q telemetry_processing,celery
+    environment:
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - DEBUG=${DEBUG:-true}
+      - POSTGRES_SERVER=postgres-db
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=${POSTGRES_USER:-appfasia_user}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-appfasia_password}
+      - POSTGRES_DB=${POSTGRES_DB:-appfasia_cre}
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-appfasia_user}:${POSTGRES_PASSWORD:-appfasia_password}@postgres-db:5432/${POSTGRES_DB:-appfasia_cre}
+      - REDIS_HOST=redis-broker
+      - REDIS_PORT=6379
+      - REDIS_URL=redis://redis-broker:6379/0
+      - SECRET_KEY=${SECRET_KEY:-dev-secret-key-change-in-production-appfasia-cre}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_FLASH_LITE_MODEL=${GEMINI_FLASH_LITE_MODEL:-gemini-3.5-flash-lite}
+      - GEMINI_FLASH_MODEL=${GEMINI_FLASH_MODEL:-gemini-2.5-flash}
+      - GEMINI_EMBEDDING_MODEL=${GEMINI_EMBEDDING_MODEL:-gemini-embedding-001}
+    volumes:
+      - ./CRE/src:/app/src:z
+      - ./CRE/assets:/app/assets:z
+      - ./CRE/uploads:/app/uploads:z
+    depends_on:
+      postgres-db:
+        condition: service_healthy
+      redis-broker:
+        condition: service_healthy
+    networks:
+      - appfasia-network
+
+  # ----------------------------------------------------------------------------
+  # 5. Frontend Clinico (IRE): pulse-client (Expo Web + Nginx)
+  # ----------------------------------------------------------------------------
+  pulse-client:
+    build:
+      context: ./Afasia-frontend
+      dockerfile: Dockerfile
+      args:
+        EXPO_PUBLIC_API_URL: ${EXPO_PUBLIC_API_URL:-http://localhost:8000}
+        EXPO_PUBLIC_ASR_MODE: ${EXPO_PUBLIC_ASR_MODE:-HYBRID_BACKEND_ASR}
+    container_name: appfasia-pulse-client
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-8081}:8081"
+    environment:
+      - EXPO_PUBLIC_API_URL=${EXPO_PUBLIC_API_URL:-http://localhost:8000}
+      - EXPO_PUBLIC_ASR_MODE=${EXPO_PUBLIC_ASR_MODE:-HYBRID_BACKEND_ASR}
+    depends_on:
+      - cortex-service
+    networks:
+      - appfasia-network
+
+volumes:
+  postgres_data:
+    driver: local
+
+networks:
+  appfasia-network:
+    driver: bridge

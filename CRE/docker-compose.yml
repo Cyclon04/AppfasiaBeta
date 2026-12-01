@@ -1,0 +1,116 @@
+services:
+  cortex-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: appfasia-cortex-service
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - ENVIRONMENT=development
+      - DEBUG=true
+      - API_V1_STR=/api/v1
+      - POSTGRES_SERVER=postgres-db
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=appfasia_user
+      - POSTGRES_PASSWORD=appfasia_password
+      - POSTGRES_DB=appfasia_cre
+      - DATABASE_URL=postgresql+asyncpg://appfasia_user:appfasia_password@postgres-db:5432/appfasia_cre
+      - REDIS_HOST=redis-broker
+      - REDIS_PORT=6379
+      - REDIS_URL=redis://redis-broker:6379/0
+      - GEMINI_API_KEY=mock-api-key-for-development
+    volumes:
+      - ./src:/app/src
+      - ./assets:/app/assets
+      - ./uploads:/app/uploads
+      - ./scripts:/app/scripts
+    depends_on:
+      postgres-db:
+        condition: service_healthy
+      redis-broker:
+        condition: service_healthy
+    networks:
+      - appfasia-network
+
+  celery-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: appfasia-celery-worker
+    restart: unless-stopped
+    command: celery -A src.workers.celery_app.celery_app worker --loglevel=info -Q telemetry_processing
+    environment:
+      - ENVIRONMENT=development
+      - DEBUG=true
+      - POSTGRES_SERVER=postgres-db
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=appfasia_user
+      - POSTGRES_PASSWORD=appfasia_password
+      - POSTGRES_DB=appfasia_cre
+      - DATABASE_URL=postgresql+asyncpg://appfasia_user:appfasia_password@postgres-db:5432/appfasia_cre
+      - REDIS_HOST=redis-broker
+      - REDIS_PORT=6379
+      - REDIS_URL=redis://redis-broker:6379/0
+      - SECRET_KEY=${SECRET_KEY:-dev-secret-key-change-in-production-appfasia-cre}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-mock-api-key-for-development}
+      - GEMINI_FLASH_LITE_MODEL=${GEMINI_FLASH_LITE_MODEL:-gemini-3.5-flash-lite}
+      - GEMINI_FLASH_MODEL=${GEMINI_FLASH_MODEL:-gemini-3.8-flash}
+      - GEMINI_EMBEDDING_MODEL=${GEMINI_EMBEDDING_MODEL:-gemini-embedding-001}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:8081,http://localhost:19006,http://127.0.0.1:8081}
+    volumes:
+      - ./src:/app/src
+      - ./assets:/app/assets
+      - ./uploads:/app/uploads
+      - ./scripts:/app/scripts
+    depends_on:
+      postgres-db:
+        condition: service_healthy
+      redis-broker:
+        condition: service_healthy
+    networks:
+      - appfasia-network
+
+  postgres-db:
+    image: pgvector/pgvector:pg17
+    container_name: appfasia-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: appfasia_user
+      POSTGRES_PASSWORD: appfasia_password
+      POSTGRES_DB: appfasia_cre
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/seed_data.sql:/docker-entrypoint-initdb.d/01_seed_data.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U appfasia_user -d appfasia_cre"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - appfasia-network
+
+  redis-broker:
+    image: redis:7-alpine
+    container_name: appfasia-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - appfasia-network
+
+volumes:
+  postgres_data:
+    driver: local
+
+networks:
+  appfasia-network:
+    driver: bridge
